@@ -1,0 +1,13 @@
+# colcon / ROS 2 build artifacts (never commit these)
+build/
+install/
+log/
+
+# python
+__pycache__/
+*.pyc
+
+# NOTE: maps/*.pcd is intentionally NOT ignored -- house3d.pcd (~1.1 MB) is
+# committed as example prior-map data. If you generate large personal maps you
+# do not want in git, ignore them explicitly, e.g.:
+#   maps/my_big_map.pcd
