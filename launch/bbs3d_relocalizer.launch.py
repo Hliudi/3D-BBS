@@ -71,8 +71,15 @@ def generate_launch_description():
             "tf_tolerance", default_value="0.1",
             description="map->odom is stamped now()+this [s]. MUST be > 0 or Nav2's controller aborts."),
         DeclareLaunchArgument(
-            "score_threshold_percentage", default_value="0.0",
-            description="Reject matches scoring below this fraction of src points. 0 = accept all; >0 = safer."),
+            # Calibrated in sim (n=10 static samples in a geometrically rich area):
+            # score/src_points was 98.9-99.2%, i.e. a good match lands nearly every source
+            # point in an occupied voxel. 0.9 therefore leaves ~9 points of headroom below
+            # the observed minimum while still rejecting any markedly degraded match.
+            # Re-measure on your own map before trusting this number (the node logs
+            # "score=<n> src_n=<m> (<pct>%)" for exactly this purpose).
+            "score_threshold_percentage", default_value="0.9",
+            description="Reject matches scoring below this fraction of src points. "
+                        "0 = accept all; 0.9 = calibrated default (good matches measured at ~0.99)."),
         DeclareLaunchArgument(
             "src_leaf_size", default_value="0.2",
             description="Live-scan downsample leaf [m]; larger = fewer points = faster per query."),

@@ -149,8 +149,12 @@ private:
       std::lock_guard<std::mutex> lk(tf_mtx_);
       map_T_odom_ = map_T_odom; have_pose_ = true;
     }
-    RCLCPP_INFO(get_logger(), "relocalized: score=%d  map->odom xyz=(%.3f, %.3f, %.3f)  time=%.0fms",
-                bbs3d_.get_best_score(), map_T_odom.translation().x(), map_T_odom.translation().y(),
+    // 记 src_n:score 是"落进占用体素的源点数",而 score_threshold_percentage 是
+    // 相对源点总数的比例 —— 不记源点数就无法把 score 换算成可比的百分比来定阈值。
+    RCLCPP_INFO(get_logger(), "relocalized: score=%d src_n=%zu (%.1f%%)  map->odom xyz=(%.3f, %.3f, %.3f)  time=%.0fms",
+                bbs3d_.get_best_score(), src.size(),
+                src.empty() ? 0.0 : 100.0 * bbs3d_.get_best_score() / static_cast<double>(src.size()),
+                map_T_odom.translation().x(), map_T_odom.translation().y(),
                 map_T_odom.translation().z(), bbs3d_.get_elapsed_time());
   }
 
