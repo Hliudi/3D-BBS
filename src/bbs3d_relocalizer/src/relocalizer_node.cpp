@@ -20,7 +20,7 @@
 #include <tf2_ros/transform_listener.h>
 #include <tf2_eigen/tf2_eigen.hpp>
 
-#include <cpu_bbs3d/bbs3d.hpp>
+#include "bbs_backend.hpp"
 
 using namespace std::chrono_literals;
 
@@ -85,12 +85,12 @@ public:
       throw std::runtime_error("map load failed");
     }
     RCLCPP_INFO(get_logger(), "loaded prior map: %zu points from %s", tar.size(), map_pcd_.c_str());
-    bbs3d_.set_tar_points(tar, min_level_res_, max_level_);
-    bbs3d_.set_trans_search_range(tar);
+    bbs3d_.set_target(tar, min_level_res_, max_level_);
+    bbs3d_.set_trans_search_range_from(tar);
     bbs3d_.set_angular_search_range(min_rpy_, max_rpy_);
     bbs3d_.set_score_threshold_percentage(score_thresh_);
     bbs3d_.set_num_threads(num_threads_);
-    if (timeout_msec_ > 0) { bbs3d_.enable_timeout(); bbs3d_.set_timeout_duration_in_msec(timeout_msec_); }
+    if (timeout_msec_ > 0) bbs3d_.enable_timeout(timeout_msec_);
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -130,8 +130,8 @@ public:
         "这只是让 TF 树完整、Nav2 能起来 —— 在 BBS 第一次成功之前,定位并未验证过。",
         g[0], g[1], g[2], g[3], g[4], g[5]);
     }
-    RCLCPP_INFO(get_logger(), "bbs3d_relocalizer up (reloc every %.1fs), cloud_topic=%s",
-                reloc_period, cloud_topic_.c_str());
+    RCLCPP_INFO(get_logger(), "bbs3d_relocalizer up (reloc every %.1fs), cloud_topic=%s, "
+                "后端=**%s**", reloc_period, cloud_topic_.c_str(), bbs_backend::Engine::name());
   }
 
 private:
@@ -177,7 +177,7 @@ private:
       return;
     }
 
-    bbs3d_.set_src_points(src);
+    bbs3d_.set_source(src);
     bbs3d_.localize();
     if (!bbs3d_.has_localized()) {
       RCLCPP_WARN(get_logger(), "BBS3D not localized (score below threshold or timeout)");
@@ -214,7 +214,7 @@ private:
     bcast_->sendTransform(ts);
   }
 
-  cpu::BBS3D bbs3d_;
+  bbs_backend::Engine bbs3d_;
   std::string map_pcd_, map_frame_, odom_frame_, lidar_frame_, cloud_topic_;
   double min_level_res_, score_thresh_, min_range_, max_range_, leaf_, tf_tolerance_;
   int max_level_, num_threads_, timeout_msec_;
