@@ -45,7 +45,10 @@ static bool load_pcd_xyz(const std::string& path, std::vector<Eigen::Vector3d>& 
 class Relocalizer : public rclcpp::Node {
 public:
   Relocalizer() : Node("bbs3d_relocalizer") {
-    map_pcd_ = declare_parameter<std::string>("map_pcd", "/home/rog/nav_ws_bbs/maps/house3d.pcd");
+    // 默认留空、缺了就报错退出 —— 不给"某台开发机上的绝对路径"当默认值:
+    // 换机器后那种路径必然不存在,却会让错误看起来像"地图文件坏了"而不是"没配路径"。
+    // launch 文件本来就总会传 <repo>/maps/house3d.pcd,这里不需要兜底值。
+    map_pcd_ = declare_parameter<std::string>("map_pcd", "");
     cloud_topic_ = declare_parameter<std::string>("cloud_topic", "/lidar3d/points");
     // ★ 初始猜测。没有它,map->odom 在**第一次重定位成功之前根本不存在**,
     //   于是 map 坐标系不存在 -> Nav2 的 global_costmap 永远卡在 activating
@@ -80,6 +83,12 @@ public:
 
     // 载入先验地图
     std::vector<Eigen::Vector3d> tar;
+    if (map_pcd_.empty()) {
+      RCLCPP_FATAL(get_logger(),
+                   "参数 map_pcd 没设。用 launch 起(它会传 <repo>/maps/house3d.pcd),"
+                   "或手动加 --ros-args -p map_pcd:=/绝对/路径/house3d.pcd");
+      throw std::runtime_error("map_pcd not set");
+    }
     if (!load_pcd_xyz(map_pcd_, tar)) {
       RCLCPP_FATAL(get_logger(), "cannot load map pcd: %s", map_pcd_.c_str());
       throw std::runtime_error("map load failed");

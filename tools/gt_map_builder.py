@@ -5,9 +5,11 @@ sub /lidar3d/points (PointCloud2, lidar_link 系) + /odom_gt (Odometry, 世界�
 每帧: point_world = T_world_base(odom_gt) ∘ T_base_lidar(0,0,0.35) ∘ point_lidar
 体素下采样后 SIGINT 存 PCD(二进制 float32 xyz)。
 
-    python3 gt_map_builder.py --out ~/nav_ws_bbs/maps/house3d.pcd --voxel 0.1
+    python3 gt_map_builder.py --voxel 0.1        # 默认存到 <repo>/maps/house3d.pcd
+    python3 gt_map_builder.py --out /别处/house3d.pcd --voxel 0.1
 """
 import argparse, signal, struct, math
+from pathlib import Path
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -16,6 +18,9 @@ from sensor_msgs.msg import PointCloud2
 from nav_msgs.msg import Odometry
 
 LIDAR_Z = 0.35  # base_link -> lidar_link
+
+# tools/gt_map_builder.py -> 上两级是仓库根 -> <repo>/maps/house3d.pcd
+DEFAULT_OUT = Path(__file__).resolve().parent.parent / "maps" / "house3d.pcd"
 
 
 def quat_to_R(x, y, z, w):
@@ -72,7 +77,8 @@ class GTMap(Node):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="/home/rog/nav_ws_bbs/maps/house3d.pcd")
+    # 默认从本脚本位置推导(<repo>/maps/house3d.pcd),不写死某台机器的绝对路径
+    ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--voxel", type=float, default=0.1)
     args = ap.parse_args()
     rclpy.init()

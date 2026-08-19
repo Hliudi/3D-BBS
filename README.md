@@ -255,7 +255,7 @@ All are ROS parameters read in `relocalizer_node.cpp` and exposed as launch argu
 
 | Parameter | C++ default | Launch value | Meaning | Tune? |
 |---|---|---|---|---|
-| `map_pcd` | `/home/rog/.../house3d.pcd`¹ | `<repo>/maps/house3d.pcd` | Prior-map PCD (BBS target), binary xyz float32 | path |
+| `map_pcd` | *(empty — required)*¹ | `<repo>/maps/house3d.pcd` | Prior-map PCD (BBS target), binary xyz float32 | path |
 | `map_frame` | `map` | `map` | Parent frame of the published transform | frame |
 | `odom_frame` | `odom` | `odom` | Child frame of the published transform (FAST-LIO's odom) | frame |
 | `lidar_frame` | `lidar_link` | `lidar_link` | TF frame of `/lidar3d/points`; `odom -> lidar_frame` must exist | frame |
@@ -272,8 +272,11 @@ All are ROS parameters read in `relocalizer_node.cpp` and exposed as launch argu
 | **`tf_tolerance`** | `0.1` | `0.1` | `map -> odom` is stamped `now() + this` [s]. **Do not set 0** ([Lesson 1](#lesson-1-future-date-the-transform-tf_tolerance)) | **critical** |
 | `timeout_msec` | `0` | (unset) | If >0, abort a BBS solve after this long (`0` = no timeout) | opt |
 
-¹ The node's hardcoded `map_pcd` default is a dev-machine path; the launch file always
-overrides it with the repo-relative `maps/house3d.pcd`, so you never rely on it.
+¹ `map_pcd` has **no default** — the node aborts at startup with an explicit message if it
+is unset. It used to default to an absolute dev-machine path, which silently became a
+dangling path on any other machine and made "you forgot to set it" look like "the map file
+is corrupt". The launch file always passes the repo-relative `maps/house3d.pcd`, so in
+normal use you never set it by hand.
 
 ---
 

@@ -42,12 +42,14 @@ if(USE_GPU_BBS3D)
     CUDA_SEPARABLE_COMPILATION OFF
     CUDA_RESOLVE_DEVICE_SYMBOLS OFF
     POSITION_INDEPENDENT_CODE ON)
-  target_link_libraries(bbs_backend /usr/local/lib/libgpu_bbs3d.so Boost::filesystem Boost::system)
+  set(BBS3D_LIB /usr/local/lib/libgpu_bbs3d.so)
+  target_link_libraries(bbs_backend ${BBS3D_LIB} Boost::filesystem Boost::system)
   message(STATUS "bbs3d_relocalizer: 使用 **GPU** 后端")
 else()
   add_library(bbs_backend STATIC src/bbs_backend_cpu.cpp)
   set_target_properties(bbs_backend PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  target_link_libraries(bbs_backend /usr/local/lib/libcpu_bbs3d.so Boost::filesystem Boost::system)
+  set(BBS3D_LIB /usr/local/lib/libcpu_bbs3d.so)
+  target_link_libraries(bbs_backend ${BBS3D_LIB} Boost::filesystem Boost::system)
   message(STATUS "bbs3d_relocalizer: 使用 CPU 后端(房间尺度会很慢,见本文件顶部说明)")
 endif()
 target_include_directories(bbs_backend PUBLIC
@@ -59,7 +61,23 @@ target_include_directories(relocalizer_node PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src /usr/local/include ${PCL_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIR})
 ament_target_dependencies(relocalizer_node
   rclcpp sensor_msgs geometry_msgs tf2 tf2_ros tf2_eigen pcl_conversions)
-target_link_libraries(relocalizer_node bbs_backend ${PCL_LIBRARIES})
+target_link_libraries(relocalizer_node ${BBS3D_LIB} bbs_backend ${PCL_LIBRARIES})
+
+# ★ 关掉 --as-needed,否则链不上 libcpu_bbs3d.so 里的 boost 符号:
+#     undefined reference to `boost::filesystem::path::stem() const'
+#   Ubuntu 默认 --as-needed,而它只认**目标文件**发出的未定义符号 ——
+#   boost 是被 ${BBS3D_LIB} 这个 .so 需要的,不是被我们自己的 .o 需要的,
+#   于是 ld 认定"没人要 boost"把它整个丢掉,轮到那个 .so 时符号已经没了。
+#   注意这跟顺序无关:把 boost 调到 .so 后面照样不行(实测),因为判定依据是
+#   "谁需要它",不是"谁排在前面"。
+#   (容器构建碰巧没触发;宿主上照 setup_focal.sh --with-bbs 装完再编则必现)
+#
+#   三个走不通的写法,都实测过,别再走一遍:
+#     · 再写一次 Boost::filesystem —— CMake 按目标名去重且保留**首次**出现的位置
+#     · ${Boost_FILESYSTEM_LIBRARY} —— 现代 BoostConfig 设的是带 _RELEASE 后缀的
+#       变量,不带后缀的是空值,展开后等于什么都没加
+#     · -lboost_filesystem —— 原始 -l 标志被 CMake 提到库列表**前面**
+target_link_options(relocalizer_node PRIVATE "-Wl,--no-as-needed")
 if(OpenMP_CXX_FOUND)
   target_link_libraries(relocalizer_node OpenMP::OpenMP_CXX)
 endif()
