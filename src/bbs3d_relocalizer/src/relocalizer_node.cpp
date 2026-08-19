@@ -46,6 +46,18 @@ class Relocalizer : public rclcpp::Node {
 public:
   Relocalizer() : Node("bbs3d_relocalizer") {
     map_pcd_ = declare_parameter<std::string>("map_pcd", "/home/rog/nav_ws_bbs/maps/house3d.pcd");
+    cloud_topic_ = declare_parameter<std::string>("cloud_topic", "/lidar3d/points");
+    // ★ 初始猜测。没有它,map->odom 在**第一次重定位成功之前根本不存在**,
+    //   于是 map 坐标系不存在 -> Nav2 的 global_costmap 永远卡在 activating
+    //   -> planner_server/bt_navigator 起不来 -> 整个导航栈瘫痪。
+    //   而 CPU 版 3D-BBS 在房间尺度的图上单次全局搜索要几分钟(GPU 版才是秒级),
+    //   所以"等第一次成功"实际上等于永远等不到。
+    //   给了初始猜测后:TF 树立刻完整、导航栈正常起来,BBS 一旦成功就覆盖掉猜测值。
+    //   ⚠️ 猜测值的含义 = **机器人当前位置相对建图起点的位姿**。
+    //      默认单位阵 = 假设"从建图起点开机"。不成立时必须给 initial_map_T_odom。
+    publish_initial_guess_ = declare_parameter<bool>("publish_initial_guess", true);
+    auto g = declare_parameter<std::vector<double>>(
+        "initial_map_T_odom", std::vector<double>{0, 0, 0, 0, 0, 0});  // x y z roll pitch yaw
     map_frame_ = declare_parameter<std::string>("map_frame", "map");
     odom_frame_ = declare_parameter<std::string>("odom_frame", "odom");
     lidar_frame_ = declare_parameter<std::string>("lidar_frame", "lidar_link");
@@ -89,15 +101,37 @@ public:
     cb_reloc_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     cb_fast_  = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     rclcpp::SubscriptionOptions sopt; sopt.callback_group = cb_fast_;
+    // ★ 输入 topic 必须可配。原来硬编码 "/lidar3d/points"(Gazebo 仿真的名字),
+    //   真机上没有任何节点发布它 -> src_ 永远为空 -> relocalize() 在
+    //   src.size()<100 处直接 return -> **从不广播 map->odom**,而且一声不吭。
+    //   表现就是 global_costmap 永远卡在 activating、"frame map does not exist"。
     sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      "/lidar3d/points", rclcpp::SensorDataQoS(),
+      cloud_topic_, rclcpp::SensorDataQoS(),
       std::bind(&Relocalizer::on_cloud, this, std::placeholders::_1), sopt);
 
     // 慢定时器跑重定位(单独线程); 快定时器持续广播最新 map->odom
     reloc_timer_ = create_wall_timer(
       std::chrono::duration<double>(reloc_period), std::bind(&Relocalizer::relocalize, this), cb_reloc_);
     pub_timer_ = create_wall_timer(20ms, std::bind(&Relocalizer::publish_tf, this), cb_fast_);
-    RCLCPP_INFO(get_logger(), "bbs3d_relocalizer up (reloc every %.1fs)", reloc_period);
+    if (publish_initial_guess_) {
+      if (g.size() != 6) {
+        RCLCPP_FATAL(get_logger(), "initial_map_T_odom 需要 6 个数 [x y z roll pitch yaw],给了 %zu 个", g.size());
+        throw std::runtime_error("bad initial_map_T_odom");
+      }
+      Eigen::Isometry3d T = Eigen::Isometry3d::Identity();
+      T.translation() << g[0], g[1], g[2];
+      T.linear() = (Eigen::AngleAxisd(g[5], Eigen::Vector3d::UnitZ()) *
+                    Eigen::AngleAxisd(g[4], Eigen::Vector3d::UnitY()) *
+                    Eigen::AngleAxisd(g[3], Eigen::Vector3d::UnitX())).toRotationMatrix();
+      std::lock_guard<std::mutex> lk(tf_mtx_);
+      map_T_odom_ = T; have_pose_ = true; is_guess_ = true;
+      RCLCPP_WARN(get_logger(),
+        "以**初始猜测** map->odom = (%.3f, %.3f, %.3f, rpy %.3f %.3f %.3f) 起步。"
+        "这只是让 TF 树完整、Nav2 能起来 —— 在 BBS 第一次成功之前,定位并未验证过。",
+        g[0], g[1], g[2], g[3], g[4], g[5]);
+    }
+    RCLCPP_INFO(get_logger(), "bbs3d_relocalizer up (reloc every %.1fs), cloud_topic=%s",
+                reloc_period, cloud_topic_.c_str());
   }
 
 private:
@@ -124,7 +158,14 @@ private:
     std::vector<Eigen::Vector3d> src;
     rclcpp::Time stamp;
     { std::lock_guard<std::mutex> lk(mtx_); src = src_; stamp = src_stamp_; }
-    if (src.size() < 100) return;
+    if (src.size() < 100) {
+      // 静默返回会让"收不到点云"与"点云太稀"无法区分,现场极难排查
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "点数不足(%zu<100),跳过重定位。检查 cloud_topic=%s 是否真有 PointCloud2,"
+        "以及 min/max_scan_range(%.2f~%.2f m)是否把点全滤没了",
+        src.size(), cloud_topic_.c_str(), min_range_, max_range_);
+      return;
+    }
 
     // odom->lidar_link at scan time (fall back to latest)
     Eigen::Isometry3d odom_T_lidar;
@@ -147,7 +188,12 @@ private:
     Eigen::Isometry3d map_T_odom = mTl * odom_T_lidar.inverse();
     {
       std::lock_guard<std::mutex> lk(tf_mtx_);
-      map_T_odom_ = map_T_odom; have_pose_ = true;
+      map_T_odom_ = map_T_odom;
+      if (is_guess_) {
+        RCLCPP_INFO(get_logger(), "★ 首次重定位成功,初始猜测已被实测位姿取代");
+        is_guess_ = false;
+      }
+      have_pose_ = true;
     }
     // 记 src_n:score 是"落进占用体素的源点数",而 score_threshold_percentage 是
     // 相对源点总数的比例 —— 不记源点数就无法把 score 换算成可比的百分比来定阈值。
@@ -169,9 +215,11 @@ private:
   }
 
   cpu::BBS3D bbs3d_;
-  std::string map_pcd_, map_frame_, odom_frame_, lidar_frame_;
+  std::string map_pcd_, map_frame_, odom_frame_, lidar_frame_, cloud_topic_;
   double min_level_res_, score_thresh_, min_range_, max_range_, leaf_, tf_tolerance_;
   int max_level_, num_threads_, timeout_msec_;
+  bool publish_initial_guess_{false};
+  bool is_guess_{false};
   Eigen::Vector3d min_rpy_, max_rpy_;
 
   std::mutex mtx_, tf_mtx_;
